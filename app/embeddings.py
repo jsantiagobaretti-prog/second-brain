@@ -8,7 +8,13 @@ from app.config import EMBEDDING_MODEL_NAME
 
 @lru_cache(maxsize=1)
 def get_model() -> SentenceTransformer:
-    return SentenceTransformer(EMBEDDING_MODEL_NAME)
+    """Prefers the local HF cache so inference never depends on network
+    availability once the model has been downloaded once; falls back to a
+    normal (network) load the first time it isn't cached yet."""
+    try:
+        return SentenceTransformer(EMBEDDING_MODEL_NAME, local_files_only=True)
+    except Exception:
+        return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
 
 def embed_texts(texts: list[str]) -> np.ndarray:
