@@ -21,7 +21,12 @@ def get_connection(db_path: str | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    # check_same_thread=False: FastAPI can run a sync dependency's yield-setup
+    # and the endpoint body on different threadpool threads for the same
+    # request, which trips sqlite3's default same-thread check even though
+    # each request still gets its own dedicated connection (closed in the
+    # get_db dependency's finally block, never shared across requests).
+    conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
     return conn
