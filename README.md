@@ -54,8 +54,13 @@ second-brain/
 │           ├── NoteDetailModal.tsx Full note text on click, from any of the three views
 │           └── LoginGate.tsx       Wraps the app; shows a login form only if the backend requires one
 ├── scripts/
-│   └── load_notes.py        CLI to bulk-ingest a folder of .txt files
+│   ├── load_notes.py         CLI to bulk-ingest a folder of .txt files
+│   ├── backup_notes.py       Exports all notes from a running instance to JSON
+│   └── restore_notes.py      Re-ingests notes from a backup_notes.py export
 ├── tests/                   pytest suite for the backend
+├── render.yaml              Render Blueprint (backend deploy config)
+├── .github/workflows/
+│   └── deploy-pages.yml     Builds the frontend and publishes it to GitHub Pages
 └── data/
     └── second_brain.db      SQLite file (created on first run, gitignored)
 ```
@@ -346,6 +351,64 @@ app out with real data) with the backend running:
 ```bash
 python scripts/load_notes.py /path/to/folder-of-txt-files
 ```
+
+---
+
+## Deploying: backend on Render, frontend on GitHub Pages
+
+GitHub Pages only serves static files, so it can host the built frontend but
+not the Python backend. This deploys the backend to Render (free web
+service tier) and the frontend to GitHub Pages, wired together.
+
+**Before doing this, read [Authentication](#authentication) and set
+`SECOND_BRAIN_USERNAME`/`PASSWORD`** — once the backend has a public URL,
+anyone who finds it can read and add to your notes without auth enabled.
+
+**A real caveat with Render's free tier:** its disk is not guaranteed to
+survive every redeploy (pushing a code change spins up a fresh container).
+Use `scripts/backup_notes.py` before pushing changes to a deployed backend,
+and `scripts/restore_notes.py` to bring notes back if a deploy wipes them.
+This is exactly why those two scripts exist.
+
+### 1. Push this repo to GitHub
+
+```bash
+git remote add origin https://github.com/<your-username>/<repo-name>.git
+git push -u origin master
+```
+
+### 2. Deploy the backend to Render
+
+1. Sign up at [render.com](https://render.com) and connect your GitHub account.
+2. New → Blueprint → pick this repo. Render reads `render.yaml` (already in
+   this repo) and configures the build/start commands automatically.
+3. When prompted for the env vars it's asking for (`SECOND_BRAIN_USERNAME`,
+   `SECOND_BRAIN_PASSWORD`, `SECOND_BRAIN_CORS_ORIGINS`), fill in a
+   username/password of your choosing. Leave `SECOND_BRAIN_CORS_ORIGINS`
+   blank for now — you'll set it in step 4.
+4. Once deployed, copy the service's URL (looks like
+   `https://second-brain-backend-xxxx.onrender.com`).
+
+The free tier spins the service down after ~15 minutes of inactivity; the
+next request after that takes 30-60 seconds to wake it back up. That's
+normal, not broken.
+
+### 3. Enable GitHub Pages and point it at the backend
+
+1. In the GitHub repo: Settings → Pages → Source → **GitHub Actions**.
+2. Settings → Secrets and variables → Actions → Variables → add a repository
+   variable named `BACKEND_URL` set to the Render URL from step 2.
+3. Push to `main`/`master` (or re-run the "Deploy frontend to GitHub Pages"
+   workflow from the Actions tab) — `.github/workflows/deploy-pages.yml`
+   builds the frontend with that URL baked in and publishes it.
+4. Your app is now live at `https://<your-username>.github.io/<repo-name>/`.
+
+### 4. Close the loop: let the backend accept requests from that URL
+
+Back in Render, set `SECOND_BRAIN_CORS_ORIGINS` to your GitHub Pages URL
+from step 3 (e.g. `https://<your-username>.github.io`) and redeploy. Until
+this is set, the browser will block the frontend's requests as
+cross-origin, even though both sides are technically reachable.
 
 ---
 
