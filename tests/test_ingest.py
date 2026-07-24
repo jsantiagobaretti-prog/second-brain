@@ -15,6 +15,19 @@ def test_ingest_rejects_empty_text(client):
     assert response.status_code == 422
 
 
+def test_ingest_rejects_whitespace_only_text(client):
+    response = client.post("/notes", json={"text": "   \n\t  "})
+
+    assert response.status_code == 422
+
+
+def test_ingest_strips_surrounding_whitespace(client):
+    response = client.post("/notes", json={"text": "  padded note  \n"})
+
+    assert response.status_code == 201
+    assert response.json()["text"] == "padded note"
+
+
 def test_list_notes_returns_all_ingested_notes(client):
     client.post("/notes", json={"text": "note one"})
     client.post("/notes", json={"text": "note two"})

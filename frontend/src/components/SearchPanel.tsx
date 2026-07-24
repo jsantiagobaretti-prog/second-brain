@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, searchNotes } from "../api";
+import { truncate } from "../truncate";
 import type { SearchResult } from "../types";
 
 export default function SearchPanel() {
@@ -52,9 +53,9 @@ export default function SearchPanel() {
         <ul className="search-results">
           {results.length === 0 && <li className="empty-state">No matching notes yet.</li>}
           {results.map((result) => (
-            <li key={result.id}>
+            <li key={result.id} title={result.text}>
               <span className="score">{result.score.toFixed(2)}</span>
-              <p>{result.text}</p>
+              <p>{truncate(result.text)}</p>
             </li>
           ))}
         </ul>

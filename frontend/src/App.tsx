@@ -4,6 +4,7 @@ import NoteForm from "./components/NoteForm";
 import SearchPanel from "./components/SearchPanel";
 import GraphView from "./components/GraphView";
 import { ApiError, listNotes } from "./api";
+import { truncate } from "./truncate";
 import type { Note } from "./types";
 
 function App() {
@@ -63,7 +64,9 @@ function App() {
             )}
             <ul>
               {notes.map((note) => (
-                <li key={note.id}>{note.text}</li>
+                <li key={note.id} title={note.text}>
+                  {truncate(note.text)}
+                </li>
               ))}
             </ul>
           </section>

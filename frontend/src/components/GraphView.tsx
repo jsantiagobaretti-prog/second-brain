@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import type { NodeObject } from "react-force-graph-2d";
 import { ApiError, getGraph } from "../api";
+import { truncate } from "../truncate";
 import type { GraphResponse } from "../types";
 
 const CLUSTER_COLORS = [
@@ -60,18 +61,24 @@ export default function GraphView({ refreshSignal }: GraphViewProps) {
     return () => observer.disconnect();
   }, []);
 
-  const graphData = {
-    nodes: (data?.nodes ?? []).map((n) => ({
-      id: n.id,
-      text: n.text,
-      cluster_id: n.cluster_id,
-    })),
-    links: (data?.edges ?? []).map((e) => ({
-      source: e.source,
-      target: e.target,
-      weight: e.weight,
-    })),
-  };
+  // Memoized on `data` alone (not `dimensions`) so a resize doesn't hand
+  // react-force-graph a new object reference and make it re-settle the
+  // physics simulation for data that hasn't actually changed.
+  const graphData = useMemo(
+    () => ({
+      nodes: (data?.nodes ?? []).map((n) => ({
+        id: n.id,
+        text: n.text,
+        cluster_id: n.cluster_id,
+      })),
+      links: (data?.edges ?? []).map((e) => ({
+        source: e.source,
+        target: e.target,
+        weight: e.weight,
+      })),
+    }),
+    [data],
+  );
 
   return (
     <section className="graph-view">
@@ -119,7 +126,7 @@ export default function GraphView({ refreshSignal }: GraphViewProps) {
             graphData={graphData}
             width={dimensions.width}
             height={dimensions.height}
-            nodeLabel={(node) => node.text}
+            nodeLabel={(node) => truncate(node.text, 150)}
             nodeColor={(node: NodeObject<GraphNodeDatum>) =>
               node.cluster_id === null || node.cluster_id === undefined
                 ? NO_CLUSTER_COLOR
