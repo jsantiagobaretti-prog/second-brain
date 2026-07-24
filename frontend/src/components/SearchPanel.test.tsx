@@ -16,12 +16,24 @@ describe("SearchPanel", () => {
     mockedSearchNotes.mockResolvedValueOnce({
       query: "hiking",
       results: [
-        { id: 1, text: "I went hiking in the mountains", created_at: "now", score: 0.82 },
-        { id: 2, text: "Trail running is fun too", created_at: "now", score: 0.6 },
+        {
+          id: 1,
+          text: "I went hiking in the mountains",
+          created_at: "now",
+          cluster_id: 0,
+          score: 0.82,
+        },
+        {
+          id: 2,
+          text: "Trail running is fun too",
+          created_at: "now",
+          cluster_id: 0,
+          score: 0.6,
+        },
       ],
     });
 
-    render(<SearchPanel />);
+    render(<SearchPanel onResultClick={vi.fn()} />);
     await userEvent.type(screen.getByLabelText(/search query/i), "hiking");
     await userEvent.click(screen.getByRole("button", { name: /^search$/i }));
 
@@ -33,7 +45,7 @@ describe("SearchPanel", () => {
   it("shows an empty state when there are no matches", async () => {
     mockedSearchNotes.mockResolvedValueOnce({ query: "xyz", results: [] });
 
-    render(<SearchPanel />);
+    render(<SearchPanel onResultClick={vi.fn()} />);
     await userEvent.type(screen.getByLabelText(/search query/i), "xyz");
     await userEvent.click(screen.getByRole("button", { name: /^search$/i }));
 
@@ -43,10 +55,29 @@ describe("SearchPanel", () => {
   it("shows an error message when the search fails", async () => {
     mockedSearchNotes.mockRejectedValueOnce(new ApiError("search failed"));
 
-    render(<SearchPanel />);
+    render(<SearchPanel onResultClick={vi.fn()} />);
     await userEvent.type(screen.getByLabelText(/search query/i), "hiking");
     await userEvent.click(screen.getByRole("button", { name: /^search$/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("search failed");
+  });
+
+  it("calls onResultClick with the full result when a result is clicked", async () => {
+    const result = {
+      id: 1,
+      text: "I went hiking in the mountains",
+      created_at: "now",
+      cluster_id: 0,
+      score: 0.82,
+    };
+    mockedSearchNotes.mockResolvedValueOnce({ query: "hiking", results: [result] });
+    const onResultClick = vi.fn();
+
+    render(<SearchPanel onResultClick={onResultClick} />);
+    await userEvent.type(screen.getByLabelText(/search query/i), "hiking");
+    await userEvent.click(screen.getByRole("button", { name: /^search$/i }));
+    await userEvent.click(await screen.findByText("I went hiking in the mountains"));
+
+    expect(onResultClick).toHaveBeenCalledWith(result);
   });
 });

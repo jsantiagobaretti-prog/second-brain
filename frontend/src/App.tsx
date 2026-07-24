@@ -3,15 +3,17 @@ import "./App.css";
 import NoteForm from "./components/NoteForm";
 import SearchPanel from "./components/SearchPanel";
 import GraphView from "./components/GraphView";
+import NoteDetailModal from "./components/NoteDetailModal";
 import { ApiError, listNotes } from "./api";
 import { truncate } from "./truncate";
-import type { Note } from "./types";
+import type { Note, NoteDetail } from "./types";
 
 function App() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [status, setStatus] = useState<"loading" | "idle" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [selectedNote, setSelectedNote] = useState<NoteDetail | null>(null);
 
   const loadNotes = useCallback(async () => {
     setStatus("loading");
@@ -45,11 +47,11 @@ function App() {
       <main>
         <div className="column">
           <NoteForm onNoteAdded={handleNoteAdded} />
-          <SearchPanel />
+          <SearchPanel onResultClick={setSelectedNote} />
         </div>
 
         <div className="column wide">
-          <GraphView refreshSignal={refreshSignal} />
+          <GraphView refreshSignal={refreshSignal} onNodeClick={setSelectedNote} />
 
           <section className="notes-list">
             <h2>All notes ({notes.length})</h2>
@@ -64,7 +66,7 @@ function App() {
             )}
             <ul>
               {notes.map((note) => (
-                <li key={note.id} title={note.text}>
+                <li key={note.id} title={note.text} onClick={() => setSelectedNote(note)}>
                   {truncate(note.text)}
                 </li>
               ))}
@@ -72,6 +74,8 @@ function App() {
           </section>
         </div>
       </main>
+
+      <NoteDetailModal note={selectedNote} onClose={() => setSelectedNote(null)} />
     </div>
   );
 }

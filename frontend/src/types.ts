@@ -9,6 +9,7 @@ export interface SearchResult {
   id: number;
   text: string;
   created_at: string;
+  cluster_id: number | null;
   score: number;
 }
 
@@ -35,4 +36,15 @@ export interface GraphResponse {
   edges: GraphEdge[];
   k: number;
   silhouette_score: number | null;
+}
+
+/** Common shape for anything clickable-to-view-full-text: a Note, a
+ * SearchResult, or a GraphNode. `score` is only present when opened from a
+ * search result. */
+export interface NoteDetail {
+  id: number;
+  text: string;
+  created_at: string;
+  cluster_id: number | null;
+  score?: number;
 }

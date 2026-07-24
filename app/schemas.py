@@ -24,6 +24,7 @@ class SearchResult(BaseModel):
     id: int
     text: str
     created_at: str
+    cluster_id: int | None = None
     score: float
 
 

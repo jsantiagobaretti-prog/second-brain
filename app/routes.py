@@ -68,7 +68,13 @@ def search_notes(
 
     ranked = sorted(zip(rows, scores), key=lambda pair: pair[1], reverse=True)[:top_k]
     results = [
-        SearchResult(id=row["id"], text=row["text"], created_at=row["created_at"], score=float(score))
+        SearchResult(
+            id=row["id"],
+            text=row["text"],
+            created_at=row["created_at"],
+            cluster_id=row["cluster_id"],
+            score=float(score),
+        )
         for row, score in ranked
     ]
     return SearchResponse(query=q, results=results)

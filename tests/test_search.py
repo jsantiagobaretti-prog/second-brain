@@ -36,3 +36,19 @@ def test_search_results_are_sorted_by_score_descending(client):
 
     scores = [r["score"] for r in response.json()["results"]]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_search_results_include_cluster_id(client):
+    notes = [
+        "Refactored the FastAPI backend to use dependency injection",
+        "Debugged a race condition in the async task queue",
+        "Made a rich tomato sauce with fresh basil and garlic",
+    ]
+    for text in notes:
+        client.post("/notes", json={"text": text})
+    client.post("/cluster")
+
+    response = client.get("/search", params={"q": "backend code", "top_k": 3})
+
+    results = response.json()["results"]
+    assert all("cluster_id" in r and r["cluster_id"] is not None for r in results)

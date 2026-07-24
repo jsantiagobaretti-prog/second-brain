@@ -4,7 +4,11 @@ import { ApiError, searchNotes } from "../api";
 import { truncate } from "../truncate";
 import type { SearchResult } from "../types";
 
-export default function SearchPanel() {
+interface SearchPanelProps {
+  onResultClick: (result: SearchResult) => void;
+}
+
+export default function SearchPanel({ onResultClick }: SearchPanelProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -53,7 +57,7 @@ export default function SearchPanel() {
         <ul className="search-results">
           {results.length === 0 && <li className="empty-state">No matching notes yet.</li>}
           {results.map((result) => (
-            <li key={result.id} title={result.text}>
+            <li key={result.id} title={result.text} onClick={() => onResultClick(result)}>
               <span className="score">{result.score.toFixed(2)}</span>
               <p>{truncate(result.text)}</p>
             </li>

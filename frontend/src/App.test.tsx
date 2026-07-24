@@ -66,4 +66,17 @@ describe("App", () => {
     expect(await screen.findByText("brand new note")).toBeInTheDocument();
     expect(screen.getByText("All notes (1)")).toBeInTheDocument();
   });
+
+  it("clicking a note in the notes list opens the full note detail", async () => {
+    mockedListNotes.mockResolvedValueOnce([
+      { id: 1, text: "a fairly short note", created_at: "2026-01-01T00:00:00Z", cluster_id: 2 },
+    ]);
+
+    render(<App />);
+    await userEvent.click(await screen.findByText("a fairly short note"));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("a fairly short note");
+    expect(dialog).toHaveTextContent("Topic 2");
+  });
 });
