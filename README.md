@@ -1,44 +1,334 @@
 # Second Brain
 
-Local semantic notes app: paste in notes, search them by meaning (not keywords), and
-see them auto-grouped into topic clusters on a force-directed graph. Embeddings run
-fully locally via `sentence-transformers` (all-MiniLM-L6-v2); storage is a single
-SQLite file. FastAPI backend, React + Vite frontend.
+A personal "second brain" app: paste in notes, and it builds a semantic search
+index over them, groups them into topics automatically, and lets you see how
+your notes connect on a graph — even when they don't share any of the same
+words.
 
-## Backend setup
+Stack: **FastAPI** backend, **sentence-transformers** for embeddings (fully
+local, no external API calls), **SQLite** for storage, **scikit-learn** for
+clustering, **React + Vite** frontend with a force-directed graph view.
 
-```bash
-python -m venv .venv
-source .venv/Scripts/activate   # Windows Git Bash; use .venv\Scripts\activate on cmd/PowerShell
-pip install -r requirements.txt
-uvicorn app.main:app --reload   # http://127.0.0.1:8000
+---
+
+## How it works, end to end
+
+1. You paste a note in. The backend computes a 384-dimension embedding vector
+   for it locally (no network call) and stores the note's text and embedding
+   in a SQLite file.
+2. When you search, your query gets embedded the same way, and every stored
+   note is ranked by cosine similarity to it — so a search for "outdoor
+   trails" can surface a note about "hiking in the mountains" even though the
+   two share no words.
+3. When you (or the frontend, automatically) ask for the graph, the backend
+   clusters all notes into topics (KMeans, picking the number of topics
+   itself) and connects each note to its most-similar neighbors, so the
+   frontend can draw it as a force-directed graph, colored by topic.
+
+---
+
+## Architecture
+
+```
+second-brain/
+├── app/                    FastAPI backend
+│   ├── main.py             App setup, CORS
+│   ├── routes.py           All endpoints
+│   ├── db.py                SQLite access (schema, CRUD)
+│   ├── embeddings.py        Loads the embedding model, embeds text
+│   ├── clustering.py        KMeans + auto-k selection
+│   ├── graph.py              Builds similarity edges for the graph view
+│   ├── schemas.py           Pydantic request/response models
+│   └── config.py            Paths, env-var driven settings
+├── frontend/                React + Vite + TypeScript
+│   └── src/
+│       ├── api.ts            Fetch client for the backend
+│       ├── App.tsx           Top-level layout and state
+│       ├── truncate.ts       Shared "long note → short snippet" helper
+│       └── components/
+│           ├── NoteForm.tsx      Paste a note in
+│           ├── SearchPanel.tsx   Semantic search box + ranked results
+│           └── GraphView.tsx     Force-directed graph (react-force-graph-2d)
+├── scripts/
+│   └── load_notes.py        CLI to bulk-ingest a folder of .txt files
+├── tests/                   pytest suite for the backend
+└── data/
+    └── second_brain.db      SQLite file (created on first run, gitignored)
 ```
 
-## Frontend setup
+Each note ingest is the only "write" path: embed the text, store `(text,
+embedding, created_at)` as one row. Search, clustering, and the graph are all
+read-time computations over the full set of stored embeddings — nothing is
+pre-indexed or incrementally maintained, which is deliberate (see below).
+
+---
+
+## Key decisions, and why
+
+### Embeddings: `sentence-transformers` / all-MiniLM-L6-v2, run locally
+
+- **Why this model:** it's small (~80MB), fast on CPU, and produces
+  well-regarded general-purpose 384-dim sentence embeddings — good enough for
+  personal notes without needing a GPU or an API key. This was specified
+  up front rather than decided here.
+- **Why fully local:** no note text ever leaves the machine to compute an
+  embedding. The model is downloaded once from Hugging Face on first use and
+  cached; after that, `get_model()` in `app/embeddings.py` prefers
+  `local_files_only=True` and only falls back to a network load if the cache
+  is missing. This means the app keeps working offline once warmed up, and
+  isn't flaky against Hugging Face's servers on every request.
+- **Why normalized embeddings:** `embed_texts()` L2-normalizes every vector.
+  For normalized vectors, cosine similarity is just a dot product
+  (`matrix @ query`), which is cheaper than computing norms on every search
+  and lets the same trick be reused for the graph's similarity edges.
+- **Why a lock around model loading:** the model is loaded lazily on first
+  use via `lru_cache`, but FastAPI can run several requests' *first* calls
+  concurrently (e.g. the frontend fires `/notes` and `/graph` in parallel on
+  page load) before anything is cached — without a lock, that meant loading
+  the ~90MB model redundantly on multiple threads at once. A `threading.Lock`
+  makes the first load exclusive.
+
+### Storage: SQLite, embeddings as BLOBs, no vector database
+
+- **Why SQLite over a dedicated vector DB:** this is a single-user, local,
+  personal app — hundreds to low thousands of notes, not millions. At that
+  scale, loading every embedding into memory and computing similarity with
+  NumPy is fast (single-digit milliseconds) and avoids running/operating a
+  separate service. A vector database (pgvector, Chroma, FAISS index, etc.)
+  would be the right call if this needed to scale to a shared/multi-user
+  deployment or a much larger corpus — it isn't, so it wasn't added.
+- **Why BLOBs:** each embedding is stored as raw `float32` bytes
+  (`embedding.tobytes()` / `np.frombuffer(...)`) in a `BLOB` column rather
+  than, say, JSON-encoded floats. It's compact and round-trips exactly.
+- **Trade-off this implies:** search, clustering, and the graph all
+  recompute from scratch on every request (fetch all notes, rebuild the
+  embedding matrix, rerun KMeans). This is simple and correct, but doesn't
+  scale indefinitely — see [Known limitations](#known-limitations).
+
+### Clustering: KMeans with auto-k selection via silhouette score
+
+This was an explicit choice between two reasonable options:
+
+- **KMeans + auto-k (what's implemented):** sweep `k` from 2 up to
+  `min(10, n_notes - 1)`, run KMeans at each `k`, and keep whichever `k` has
+  the best [silhouette score](https://en.wikipedia.org/wiki/Silhouette_(clustering))
+  — a measure of how well-separated the resulting clusters are. This gives
+  clean, evenly-sized topics and never leaves a note unclustered.
+- **The alternative considered: HDBSCAN/DBSCAN (density-based).** These pick
+  the number of clusters automatically from data density and can label
+  sparse or unusual notes as "noise" instead of forcing them into a topic.
+  This is arguably a better fit for messy real journal data, but it needs an
+  `eps`/density parameter that's harder to get right without tuning, and
+  "noise" notes would need separate UI treatment.
+
+KMeans + silhouette was picked for predictability and simplicity — every
+note always lands in a topic, and there's no density parameter to tune per
+dataset. `MIN_NOTES_TO_CLUSTER = 3` in `app/clustering.py` reflects a real
+constraint, not a stylistic choice: silhouette score is only defined for
+`2 ≤ k ≤ n_samples - 1`, so clustering needs at least 3 notes to mean
+anything.
+
+`/cluster` and `/graph` share the same clustering computation
+(`_compute_and_persist_clusters` in `routes.py`) so a note's topic is
+identical whichever endpoint you hit, and cluster assignments are persisted
+back to the `notes` table each time either endpoint runs.
+
+**Known rough edge:** KMeans' cluster *numbers* (and therefore graph colors)
+aren't stable across separate runs — adding one new note reruns clustering
+on the whole set, and "Topic 0" after that rerun isn't guaranteed to be the
+same group of notes as "Topic 0" before it, even if the actual grouping
+barely changed. This is a real limitation of the current approach, not a bug
+to be quietly fixed; a proper fix (e.g. matching new cluster centroids to
+the previous run's via the Hungarian algorithm) was left out as
+out-of-scope for a personal app at this stage.
+
+### The graph: top-k similarity edges, not all-pairs
+
+`app/graph.py` connects each note to its top-5 most-similar *other* notes
+(cosine similarity ≥ 0.25), de-duplicating the two directions of each pair.
+An all-pairs graph (connect everything above a threshold) was the simpler
+alternative, but it produces an unreadable, ever-denser "hairball" as the
+number of notes grows — an O(n²) edge count. Top-k keeps the graph sparse
+and roughly constant-density per note regardless of how many notes you have.
+
+### Frontend: React + Vite + TypeScript, react-force-graph-2d
+
+- **react-force-graph-2d** was chosen over using `d3-force` directly or
+  `react-cytoscapejs` (also considered): it wraps d3-force with Canvas
+  rendering and built-in zoom/pan/drag, which covers everything this graph
+  view needs without hand-rolling simulation/rendering code or pulling in a
+  heavier graph-theory library than the app requires.
+- **TypeScript** over plain JS was a default choice (not an explicit
+  back-and-forth) — Vite's standard template, and it catches API
+  shape mismatches between frontend and backend at build time.
+- The frontend never sees raw embeddings — it only ever talks to `/notes`,
+  `/search`, and `/graph`, which return plain JSON (text, scores, cluster
+  IDs, edges). All the vector math stays server-side.
+
+---
+
+## API reference
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/notes` | `POST` | `{"text": "..."}` → embeds and stores the note |
+| `/notes` | `GET` | List all notes |
+| `/search` | `GET` | `?q=...&top_k=5` → notes ranked by semantic similarity to `q` |
+| `/cluster` | `POST` | Groups all notes into topics; 400 if fewer than 3 notes exist |
+| `/graph` | `GET` | Notes as graph nodes (with `cluster_id`) plus similarity edges |
+| `/health` | `GET` | Liveness check |
+
+---
+
+## Running it locally
+
+You need **two things running at once**: the backend (FastAPI) and the
+frontend (Vite dev server), each in its own terminal window. Leave both
+windows open while you use the app.
+
+### 1. Backend
+
+From the project root (`second-brain/`):
 
 ```bash
-cd frontend
-npm install
-npm run dev                     # http://localhost:5173, talks to the backend above
+python -m venv .venv          # first time only
 ```
 
-## Endpoints
+Then install dependencies and start the server — the exact commands depend
+on your shell:
 
-- `POST /notes` — `{"text": "..."}` → stores the note and its embedding
-- `GET /notes` — list all stored notes
-- `GET /search?q=...&top_k=5` — semantic search by cosine similarity
-- `POST /cluster` — groups all notes into topics (KMeans, auto-picks k via silhouette score)
-- `GET /graph` — notes as graph nodes (with cluster_id) plus similarity edges, for the frontend's graph view
+<details>
+<summary><strong>Windows PowerShell</strong></summary>
 
-## Bulk-loading notes
+```powershell
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt   # first time only
+uvicorn app.main:app --reload
+```
+
+If PowerShell refuses to run `Activate.ps1` with a "running scripts is
+disabled on this system" error, that's Windows' script execution policy —
+you don't need to change it. Just call the venv's Python directly instead,
+skipping activation entirely:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements.txt   # first time only
+.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+</details>
+
+<details>
+<summary><strong>Windows cmd.exe</strong></summary>
+
+```cmd
+.venv\Scripts\activate.bat
+pip install -r requirements.txt   & rem first time only
+uvicorn app.main:app --reload
+```
+</details>
+
+<details>
+<summary><strong>macOS / Linux / Git Bash</strong></summary>
+
+```bash
+source .venv/Scripts/activate    # Git Bash on Windows
+# or: source .venv/bin/activate  # macOS/Linux
+pip install -r requirements.txt  # first time only
+uvicorn app.main:app --reload
+```
+</details>
+
+Wait for `Uvicorn running on http://127.0.0.1:8000`. Leave this window open —
+that's your backend server. The first time you ingest a note, it'll download
+the embedding model (~80MB, one-time; needs internet). After that it runs
+fully offline.
+
+### 2. Frontend
+
+In a **second** terminal window, from `second-brain/frontend/`:
+
+```bash
+npm install   # first time only
+npm run dev
+```
+
+In PowerShell specifically, if plain `npm run dev` fails with a "running
+scripts is disabled" error (same root cause as above — `npm` is a `.ps1`
+script wrapper on Windows), use the `.cmd` version instead:
+
+```powershell
+npm.cmd run dev
+```
+
+Wait for `Local: http://localhost:5173/`. Leave this window open too.
+
+### 3. Open the app
+
+In your browser, go to **http://localhost:5173**. That's the app.
+`http://127.0.0.1:8000` (the backend) is not something you visit directly —
+the frontend talks to it behind the scenes.
+
+By default the frontend expects the backend at `http://127.0.0.1:8000`. To
+point it elsewhere (e.g. a different port), copy `frontend/.env.example` to
+`frontend/.env` and set `VITE_API_BASE_URL`. If you also run the frontend on
+a non-default host/port, set `SECOND_BRAIN_CORS_ORIGINS` (comma-separated)
+as an environment variable before starting the backend, or the browser will
+block the requests as cross-origin.
+
+### Bulk-loading notes
+
+To load a folder of `.txt` files as notes in one go (handy for trying the
+app out with real data) with the backend running:
 
 ```bash
 python scripts/load_notes.py /path/to/folder-of-txt-files
 ```
 
+---
+
 ## Tests
 
 ```bash
-pytest                          # backend
-cd frontend && npm test         # frontend (Vitest + Testing Library)
+# backend (from second-brain/)
+pytest
+
+# frontend (from second-brain/frontend/)
+npm test
 ```
+
+32 backend tests cover storage round-tripping, embedding shape/similarity
+behavior, the KMeans auto-k logic, similarity-edge construction, each
+endpoint's happy path and edge cases (empty input, too few notes to
+cluster), and a concurrency regression test (see below). 17 frontend tests
+cover each component's loading/success/error states with the API layer
+mocked.
+
+**Why there's a concurrency test:** an early version of this app passed
+every test above yet still broke the moment it was driven through a real
+browser — `sqlite3.ProgrammingError: SQLite objects created in a thread can
+only be used in that same thread`. FastAPI can run a sync dependency's
+setup and the endpoint body on different threadpool threads for the same
+request, which trips SQLite's default same-thread check under real
+concurrency (exactly what happens when a page load fires several requests
+in parallel). The fix was `check_same_thread=False` on the connection (each
+request still gets its own dedicated connection, never shared across
+threads); `tests/test_concurrency.py` hits all three endpoints from a
+thread pool to catch a regression here, since single-request tests don't
+reliably reproduce it.
+
+---
+
+## Known limitations
+
+- **Clustering and the graph recompute from scratch on every call.** Fine
+  at personal-notebook scale (hundreds to low thousands of notes); would
+  need incremental clustering or caching to stay fast at much larger scale.
+- **Cluster IDs aren't stable across reruns** (see above) — topic colors in
+  the graph can shift after adding a single new note, even when the
+  underlying grouping barely changed.
+- **Single-user, local only.** No authentication, no multi-user support,
+  no concurrent-writer story beyond SQLite's default busy-timeout handling
+  (fine for one person using the app, not for multiple simultaneous
+  writers).
+- **No note editing or deletion yet** — only add, search, list, and
+  cluster.
