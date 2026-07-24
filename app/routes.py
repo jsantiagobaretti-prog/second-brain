@@ -7,9 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app import db
 from app.clustering import MIN_NOTES_TO_CLUSTER, find_best_clustering
 from app.embeddings import cosine_similarities, embed_text
+from app.graph import build_similarity_edges
 from app.schemas import (
     ClusterGroup,
     ClusterResponse,
+    GraphEdge,
+    GraphNode,
+    GraphResponse,
     NoteIn,
     NoteOut,
     SearchResponse,
@@ -70,6 +74,21 @@ def search_notes(
     return SearchResponse(query=q, results=results)
 
 
+def _compute_and_persist_clusters(
+    conn: sqlite3.Connection, rows: list[sqlite3.Row], matrix: np.ndarray
+) -> tuple[dict[int, int], int, float | None]:
+    """Shared by /cluster and /graph so both agree on the same cluster assignment.
+    Returns an empty mapping (k=0, score=None) below the minimum note count instead
+    of raising, since /graph should degrade gracefully for small note collections."""
+    if len(rows) < MIN_NOTES_TO_CLUSTER:
+        return {}, 0, None
+
+    labels, best_k, best_score = find_best_clustering(matrix)
+    id_to_cluster = {row["id"]: int(label) for row, label in zip(rows, labels)}
+    db.set_cluster_ids(conn, id_to_cluster)
+    return id_to_cluster, best_k, best_score
+
+
 @router.post("/cluster", response_model=ClusterResponse)
 def cluster_notes(conn: sqlite3.Connection = Depends(get_db)) -> ClusterResponse:
     rows = db.get_all_notes(conn)
@@ -80,19 +99,43 @@ def cluster_notes(conn: sqlite3.Connection = Depends(get_db)) -> ClusterResponse
         )
 
     matrix = np.stack([db.row_embedding(row) for row in rows])
-    labels, best_k, best_score = find_best_clustering(matrix)
-
-    id_to_cluster = {row["id"]: int(label) for row, label in zip(rows, labels)}
-    db.set_cluster_ids(conn, id_to_cluster)
+    id_to_cluster, best_k, best_score = _compute_and_persist_clusters(conn, rows, matrix)
 
     groups: dict[int, list[NoteOut]] = {}
-    for row, label in zip(rows, labels):
+    for row in rows:
         note = _row_to_note_out(row)
-        note.cluster_id = int(label)
-        groups.setdefault(int(label), []).append(note)
+        note.cluster_id = id_to_cluster[row["id"]]
+        groups.setdefault(note.cluster_id, []).append(note)
 
     clusters = [
         ClusterGroup(cluster_id=cluster_id, notes=notes)
         for cluster_id, notes in sorted(groups.items())
     ]
     return ClusterResponse(k=best_k, silhouette_score=best_score, clusters=clusters)
+
+
+@router.get("/graph", response_model=GraphResponse)
+def get_graph(conn: sqlite3.Connection = Depends(get_db)) -> GraphResponse:
+    rows = db.get_all_notes(conn)
+    if not rows:
+        return GraphResponse(nodes=[], edges=[], k=0, silhouette_score=None)
+
+    matrix = np.stack([db.row_embedding(row) for row in rows])
+    ids = [row["id"] for row in rows]
+
+    id_to_cluster, best_k, best_score = _compute_and_persist_clusters(conn, rows, matrix)
+
+    nodes = [
+        GraphNode(
+            id=row["id"],
+            text=row["text"],
+            created_at=row["created_at"],
+            cluster_id=id_to_cluster.get(row["id"]),
+        )
+        for row in rows
+    ]
+    edges = [
+        GraphEdge(source=source, target=target, weight=weight)
+        for source, target, weight in build_similarity_edges(matrix, ids)
+    ]
+    return GraphResponse(nodes=nodes, edges=edges, k=best_k, silhouette_score=best_score)

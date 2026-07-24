@@ -33,3 +33,23 @@ class ClusterResponse(BaseModel):
     k: int
     silhouette_score: float
     clusters: list[ClusterGroup]
+
+
+class GraphNode(BaseModel):
+    id: int
+    text: str
+    created_at: str
+    cluster_id: int | None = None
+
+
+class GraphEdge(BaseModel):
+    source: int
+    target: int
+    weight: float
+
+
+class GraphResponse(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    k: int
+    silhouette_score: float | None = None
