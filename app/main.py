@@ -1,6 +1,7 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.auth import require_auth
 from app.config import get_cors_origins
 from app.routes import router
 
@@ -13,7 +14,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(router)
+# /health is intentionally left outside this dependency so uptime checks
+# and load balancers can hit it without credentials.
+app.include_router(router, dependencies=[Depends(require_auth)])
 
 
 @app.get("/health")

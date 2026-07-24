@@ -1,20 +1,34 @@
+import { clearStoredCredentials, getStoredAuthHeader } from "./auth";
 import type { GraphResponse, Note, SearchResponse } from "./types";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
 export class ApiError extends Error {}
 
+/** Thrown on 401s specifically, so the UI can show a login prompt instead of
+ * a generic error message. */
+export class AuthError extends ApiError {}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const authHeader = getStoredAuthHeader();
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
       ...init,
     });
   } catch {
     throw new ApiError(
       "Couldn't reach the backend. Is the API server running at " + API_BASE_URL + "?",
     );
+  }
+
+  if (response.status === 401) {
+    clearStoredCredentials();
+    throw new AuthError("Invalid or missing credentials");
   }
 
   if (!response.ok) {

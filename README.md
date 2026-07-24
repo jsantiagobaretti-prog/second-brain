@@ -33,6 +33,7 @@ clustering, **React + Vite** frontend with a force-directed graph view.
 second-brain/
 ├── app/                    FastAPI backend
 │   ├── main.py             App setup, CORS
+│   ├── auth.py              Optional HTTP Basic Auth dependency
 │   ├── routes.py           All endpoints
 │   ├── db.py                SQLite access (schema, CRUD)
 │   ├── embeddings.py        Loads the embedding model, embeds text
@@ -43,12 +44,15 @@ second-brain/
 ├── frontend/                React + Vite + TypeScript
 │   └── src/
 │       ├── api.ts            Fetch client for the backend
+│       ├── auth.ts           Stores/attaches Basic Auth credentials
 │       ├── App.tsx           Top-level layout and state
 │       ├── truncate.ts       Shared "long note → short snippet" helper
 │       └── components/
-│           ├── NoteForm.tsx      Paste a note in
-│           ├── SearchPanel.tsx   Semantic search box + ranked results
-│           └── GraphView.tsx     Force-directed graph (react-force-graph-2d)
+│           ├── NoteForm.tsx        Paste a note in
+│           ├── SearchPanel.tsx     Semantic search box + ranked results
+│           ├── GraphView.tsx       Force-directed graph (react-force-graph-2d)
+│           ├── NoteDetailModal.tsx Full note text on click, from any of the three views
+│           └── LoginGate.tsx       Wraps the app; shows a login form only if the backend requires one
 ├── scripts/
 │   └── load_notes.py        CLI to bulk-ingest a folder of .txt files
 ├── tests/                   pytest suite for the backend
@@ -151,6 +155,26 @@ alternative, but it produces an unreadable, ever-denser "hairball" as the
 number of notes grows — an O(n²) edge count. Top-k keeps the graph sparse
 and roughly constant-density per note regardless of how many notes you have.
 
+### Making the graph readable, not just accurate
+
+A correct graph that's unreadable isn't very useful, so a few things were
+added specifically for comprehension rather than correctness:
+
+- **Hover highlighting.** Hovering a note highlights its direct connections
+  and dims everything else, so you can trace one note's relationships
+  without every edge in the graph competing for attention at once.
+- **Auto-fit zoom.** The graph zooms to fit shortly after loading instead of
+  rendering small and off-center. This caught a real bug during testing:
+  `react-force-graph`'s default settle time (`cooldownTime`) is 15 seconds,
+  so the fit-to-view logic (tied to the simulation reporting itself
+  "stopped") wasn't firing until 15 seconds after every load. It's now set
+  to 2 seconds, which also means the physics simulation stops burning CPU
+  long after the layout has visually finished moving.
+- **Click any note, anywhere, for the full text.** Search results, the
+  notes list, and graph nodes all open the same detail view on click —
+  full text, date, and topic — since every one of those views necessarily
+  only shows a truncated snippet.
+
 ### Frontend: React + Vite + TypeScript, react-force-graph-2d
 
 - **react-force-graph-2d** was chosen over using `d3-force` directly or
@@ -169,6 +193,10 @@ and roughly constant-density per note regardless of how many notes you have.
 
 ## API reference
 
+All endpoints except `/health` require HTTP Basic Auth credentials
+*if and only if* the server has `SECOND_BRAIN_USERNAME`/`PASSWORD` set — see
+[Authentication](#authentication).
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `/notes` | `POST` | `{"text": "..."}` → embeds and stores the note |
@@ -176,7 +204,42 @@ and roughly constant-density per note regardless of how many notes you have.
 | `/search` | `GET` | `?q=...&top_k=5` → notes ranked by semantic similarity to `q` |
 | `/cluster` | `POST` | Groups all notes into topics; 400 if fewer than 3 notes exist |
 | `/graph` | `GET` | Notes as graph nodes (with `cluster_id`) plus similarity edges |
-| `/health` | `GET` | Liveness check |
+| `/health` | `GET` | Liveness check (never behind auth, so uptime checks don't need credentials) |
+
+---
+
+## Authentication
+
+By default, **no login is required** — this app was built to run on your
+own machine, and adding a password for that case would just be friction.
+
+If you ever run the backend somewhere reachable by anyone other than you
+(a VPS, a free-tier host, etc.), set both of these as environment variables
+before starting it:
+
+```bash
+export SECOND_BRAIN_USERNAME=yourname
+export SECOND_BRAIN_PASSWORD=a-real-password
+```
+
+Once both are set, every request to every endpoint except `/health` requires
+HTTP Basic Auth credentials — the server checks them with
+`secrets.compare_digest` (constant-time comparison, avoiding timing attacks)
+and returns `401` otherwise.
+
+The frontend adapts automatically: on load, it makes one request to see
+whether the backend accepts it. If auth isn't configured, nothing changes.
+If it is, you'll see a login form (`LoginGate.tsx`) before the app renders;
+credentials are kept in `sessionStorage` (cleared when you close the tab)
+and sent as a `Basic` `Authorization` header on every request afterward —
+never in a cookie, never persisted to disk.
+
+**What this does and doesn't protect against:** Basic Auth is a real
+barrier against a random person finding the URL and reading your notes,
+but the credentials are only base64-encoded, not encrypted, so this is only
+meaningful over **HTTPS**. Most of the small hosts suited to this app
+(Fly.io, Render, Railway) provide HTTPS by default — don't run this with
+auth enabled over plain HTTP on the open internet.
 
 ---
 
@@ -296,12 +359,14 @@ pytest
 npm test
 ```
 
-32 backend tests cover storage round-tripping, embedding shape/similarity
-behavior, the KMeans auto-k logic, similarity-edge construction, each
+38 backend tests cover storage round-tripping, embedding shape/similarity
+behavior, the KMeans auto-k logic, similarity-edge construction, HTTP Basic
+Auth (enabled/disabled, correct/incorrect/missing credentials), each
 endpoint's happy path and edge cases (empty input, too few notes to
-cluster), and a concurrency regression test (see below). 17 frontend tests
-cover each component's loading/success/error states with the API layer
-mocked.
+cluster), and a concurrency regression test (see below). 34 frontend tests
+cover each component's loading/success/error states, the login gate's
+three paths (no auth needed / needs login / backend unreachable), and
+click-to-detail wiring, with the API layer mocked.
 
 **Why there's a concurrency test:** an early version of this app passed
 every test above yet still broke the moment it was driven through a real
@@ -326,9 +391,10 @@ reliably reproduce it.
 - **Cluster IDs aren't stable across reruns** (see above) — topic colors in
   the graph can shift after adding a single new note, even when the
   underlying grouping barely changed.
-- **Single-user, local only.** No authentication, no multi-user support,
-  no concurrent-writer story beyond SQLite's default busy-timeout handling
-  (fine for one person using the app, not for multiple simultaneous
-  writers).
+- **Single-user, even with auth enabled.** HTTP Basic Auth (see
+  [Authentication](#authentication)) keeps strangers out if you deploy this
+  somewhere reachable, but there's still only one shared username/password,
+  no per-user accounts or note ownership, and no concurrent-writer story
+  beyond SQLite's default busy-timeout handling.
 - **No note editing or deletion yet** — only add, search, list, and
   cluster.
